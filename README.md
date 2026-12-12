@@ -1,172 +1,166 @@
 # STM32F413 기반 ECU 진단 및 DTC 관리 펌웨어
 
-STM32F413ZH를 기반으로 **PMIC 고장 감지, DTC(Diagnostic Trouble Code) 관리, EEPROM 기록, CAN 진단 통신**을 구현한 임베디드 펌웨어 학습 프로젝트입니다.
+STM32F413ZH에서 **PMIC 고장 상태 읽기 → DTC 생성·저장 → CAN 진단 요청 응답** 흐름을 구현한 개인 임베디드 펌웨어 학습 프로젝트입니다. 코멘토 직무부트캠프의 제공 코드를 출발점으로, 데이터시트에 근거한 IC 통신 로직과 진단 처리 코드를 작성하고 Super Loop에서 FreeRTOS 기반 태스크 구조로 확장했습니다.
 
-코멘토 임베디드 SW 직무부트캠프의 제공 코드를 바탕으로 시작하여, 주변장치 통신과 차량 진단 로직을 구현하고 **Super Loop 구조를 FreeRTOS 기반 주기 태스크로 확장**했습니다. 별도 브랜치에서는 스마트 하이사이드 스위치의 데이터시트를 분석하고 GPIO·ADC 기반 진단 드라이버를 추가했습니다.
+> **구현 범위:** 차량 ECU의 일부 진단 기능을 모사한 교육용 프로토타입입니다. 양산 ECU 소프트웨어나 완전한 UDS/ISO-TP 스택은 아닙니다. 아래 내용은 브랜치별 소스 코드 기준이며, 실제 하드웨어 시험 완료를 의미하지 않습니다.
 
-> **프로젝트 성격:** 교육·실습용 프로토타입입니다. 실제 차량의 안전 필수 제어 시스템에 적용하기 위한 검증을 마친 소프트웨어가 아닙니다.
+## 기술 구성
 
-## 개발 환경
-
-| 구분 | 내용 |
+| 구분 | 사용 기술 및 부품 |
 | --- | --- |
-| MCU | STMicroelectronics STM32F413ZH (Arm Cortex-M4) |
-| 언어 | C |
-| 개발 도구 | STM32CubeIDE, STM32CubeMX |
-| 펌웨어 | STM32 HAL, CMSIS |
-| RTOS | FreeRTOS / CMSIS-RTOS2 (`RTOS`, `bts7008` 브랜치) |
-| 주변장치 | I2C, SPI, CAN(bxCAN), UART, ADC, DMA, GPIO |
-| 관련 IC | MP5475 PMIC, 25LC256 EEPROM, TJA1051 CAN Transceiver |
-| 추가 실습 IC | Infineon BTS7008-2EPA (`bts7008` 브랜치) |
+| MCU | STM32F413ZH (Arm Cortex-M4) |
+| 언어 / 개발 환경 | C, STM32CubeIDE, STM32CubeMX, STM32 HAL |
+| RTOS | FreeRTOS, CMSIS-RTOS2 (`RTOS`, `bts7008` 브랜치) |
+| 인터페이스 | I2C, SPI, CAN (bxCAN), UART, ADC, DMA, GPIO |
+| 전원 관리 | MP5475 Quad-Buck PMIC (I2C) |
+| 비휘발성 저장 | 25LC256 EEPROM (SPI) |
+| 차량 통신 | TJA1051 CAN 트랜시버 (회로용 부품) |
+| 추가 실습 | BTS7008-2EPA 스마트 하이사이드 스위치 (`bts7008` 브랜치) |
 
-## 주요 기능
-
-### 1. I2C — PMIC 제어 및 고장 감지
-
-- MP5475 PMIC 데이터시트를 바탕으로 출력 전압 기준값(VREF) 설정 기능 구현
-- I2C를 통해 전압·전류 관련 Fault 레지스터 읽기
-- 레지스터 비트 필드를 분석하여 UV(저전압), OV(과전압), OC(과전류) 상태 확인
-- RTOS 브랜치에서는 **I2C DMA 전송 완료 콜백과 세마포어**를 연계하여 통신 완료 대기
-
-### 2. SPI — EEPROM에 DTC 저장 및 복원
-
-- 25LC256 EEPROM의 `WREN`, `WRITE`, `READ` 명령을 사용한 데이터 접근
-- 감지된 고장 정보를 DTC 구조체로 관리하고 EEPROM에 기록
-- 초기화 과정에서 EEPROM에 저장된 DTC 읽기
-- RTOS 브랜치에서는 **SPI DMA 및 완료 세마포어**를 이용한 송수신 흐름 구현
-
-### 3. CAN — UDS 기반 진단 요청 처리
-
-- CAN RX FIFO0 수신 인터럽트 및 콜백을 이용해 진단 요청 수신
-- 구현된 UDS 서비스 일부:
-  - `0x19` / Sub-function `0x02`: DTC 정보 조회 요청 처리
-  - `0x14`: DTC 활성 상태 초기화 및 EEPROM 반영
-- 정상 응답 및 지원하지 않는 하위 기능에 대한 부정 응답 로직 작성
-- CAN 응답 ID `0x7E8` 사용
-
-> UDS의 일부 서비스 흐름을 학습 목적으로 구현한 것이며, ISO-TP 및 전체 ISO 14229 서비스를 완성한 구현은 아닙니다. OBD-II 관련 코드는 일부 주석으로 남아 있습니다.
-
-### 4. ADC · UART — 상태 모니터링
-
-- ADC를 통해 전압 입력을 읽고 설정한 범위를 벗어나면 브레이크 관련 DTC 활성화
-- 고장 유무에 따라 UART로 시스템 상태 메시지 출력
-- `bts7008` 브랜치에서는 ADC 측정값으로 BTS7008-2EPA의 진단 신호를 판정하고, 고장 판단 시 출력 제어를 수행하도록 코드 작성
-
-### 5. FreeRTOS — 주기 태스크와 동기화
-
-`RTOS` 브랜치에서는 기존 Super Loop에서 처리하던 기능을 다음과 같이 분리했습니다.
-
-| 태스크 | 주기(설정) | 주요 작업 |
-| --- | --- | --- |
-| `StartTask_1ms` | 1 ms | PMIC Fault 읽기, DTC 처리, CAN 요청 처리 |
-| `StartTask_5ms` | 5 ms | ADC 전압 확인, 관련 DTC 기록, UART 상태 출력 |
-
-- `vTaskDelayUntil()`로 주기적인 태스크 실행 구성
-- 공유 자원 접근을 위한 **Mutex** 사용
-- I2C/SPI의 DMA 전송 완료를 알리는 **Semaphore** 사용
-- 실제 실행 시간 및 주기 충족 여부에 대한 정량 측정 결과는 별도 제시하지 않음
-
-## 동작 흐름
+## 시스템 개요
 
 ```mermaid
-flowchart TD
-    A[시스템 초기화] --> B[EEPROM DTC 읽기 및 PMIC VREF 설정]
-    B --> C{주기 처리}
-    C --> D[PMIC Fault 레지스터 읽기]
-    D --> E[UV / OV / OC 판정]
-    E --> F[DTC 활성화 및 EEPROM 저장]
-    F --> G[CAN 진단 요청 처리]
-    G --> C
-    C --> H[ADC 전압 확인]
-    H --> I[브레이크 관련 DTC 판정]
-    I --> J[UART 상태 출력]
-    J --> C
+flowchart LR
+    P[MP5475 PMIC] -->|I2C Fault / Power Status| M[STM32F413ZH]
+    M -->|Fault 판정| D[DTC 상태 관리]
+    D <-->|SPI 읽기·쓰기| E[25LC256 EEPROM]
+    C[진단 요청 CAN 0x6A0] -->|RX FIFO0 인터럽트| M
+    M -->|CAN 응답 0x6A8| R[진단 클라이언트]
+    M -->|UART| U[상태 메시지]
 ```
 
-이 흐름은 주요 기능을 개념적으로 요약한 것입니다. 실제 실행 방식은 브랜치에 따라 다르며, `RTOS` 브랜치에서는 위 작업을 1ms/5ms 태스크로 분리합니다.
+위 그림은 프로젝트의 논리적 데이터 흐름입니다. `main`은 Super Loop로 처리하며, `RTOS` 브랜치는 업무를 1ms/5ms 태스크에 분리합니다.
 
-## 브랜치 구성
+## 핵심 구현
 
-| 브랜치 | 내용 |
+### 1. MP5475 제어 및 Fault 해석 — I2C
+
+- `PMIC_Vref_Change()`에서 VREF 상위/하위 레지스터를 읽고 수정하는 방식으로 설정값 변경
+- `PMIC_Read_Fault()`에서 전압 Fault(`0x07`), 전류 Fault(`0x08`) 레지스터를 I2C DMA 방식으로 읽기
+- `PMIC_Read_Power_Status()`에서 전원 상태(`0x05`) 레지스터를 조회하는 로직 구성
+- 읽은 비트 필드에서 UV(저전압), OV(과전압), OC(과전류) 상태를 판별하여 DTC 처리에 전달
+- `main` 브랜치의 DMA 완료 대기는 콜백이 갱신하는 플래그를 폴링하는 방식이며, `RTOS` 브랜치는 DMA 완료 세마포어를 사용
+
+### 2. DTC 처리 및 25LC256 기록 — SPI
+
+- `DTCProcessFault()`에서 PMIC Fault 비트를 DTC 상태로 변환
+- 코드에 정의된 고장 항목: UV `0x056216`, OV `0x056317`, OC `0x310119`
+- 각 항목의 상태 비트 `0x08` (`confirmedDTC`)를 세트하는 로직 구현
+- SPI EEPROM에 DTC 배열을 저장하고 시작 시 읽어 복원하도록 구성
+- EEPROM 쓰기 전에 `WREN(0x06)`을 전송하고, `WRITE(0x02)` / `READ(0x03)` 명령 사용
+- `0x14` DTC 삭제 요청을 처리하면 RAM의 DTC 상태를 갱신하고 EEPROM에도 쓰기 요청
+
+### 3. CAN 진단 서비스 일부 — UDS
+
+CAN1 RX FIFO0 인터럽트 콜백에서 8바이트 요청을 수신한 뒤, 메인 흐름 또는 태스크에서 `Process_CAN_Response()`를 호출합니다.
+
+| 항목 | 구현 내용 |
 | --- | --- |
-| [`main`](https://github.com/qwerasdfuiop/comento/tree/main) | Super Loop 기반 PMIC·EEPROM·DTC·CAN·UART 구현과 테스트 코드 |
-| [`RTOS`](https://github.com/qwerasdfuiop/comento/tree/RTOS) | FreeRTOS 포팅, 1ms/5ms 태스크 분리, Mutex·Semaphore·DMA 연계 |
-| [`bts7008`](https://github.com/qwerasdfuiop/comento/tree/bts7008) | RTOS 버전 기반 BTS7008-2EPA GPIO 제어 및 ADC 진단 로직 추가 |
+| 요청 CAN ID | `0x6A0` (11-bit standard ID) |
+| 응답 CAN ID | `0x6A8` (11-bit standard ID) |
+| `0x19 / 0x02` | DTC 상태 마스크에 맞는 DTC 조회 (`0x59 0x02 ...` 응답) |
+| `0x19` 미지원 Sub-function | `0x7F 0x19 0x12` 부정 응답 |
+| `0x14` | 전체(`0xFFFFFF`) 또는 코드가 일치하는 DTC 상태를 삭제하고 EEPROM 반영; `0x54` 응답 |
 
-> **참고:** 저장소의 기본 브랜치는 `main`입니다. RTOS 관련 구현을 확인하려면 `RTOS` 브랜치로 전환해야 하며, BTS7008 기능은 `bts7008` 브랜치에 있습니다.
+**현재 구현 제약:** `0x19/0x02`는 조건에 맞는 DTC를 최대 **한 개만** 응답에 담습니다(`if`/`else if` 구조). 단일 CAN 데이터 프레임을 직접 구성하며, ISO-TP 분할 전송·재조립, 다중 DTC 응답, UDS 전 서비스 및 표준 전반의 예외 처리까지 구현한 것은 아닙니다. `0x14` 역시 학습용 단순화 로직입니다.
 
-## 주요 소스 파일
+### 4. FreeRTOS 태스크 분리 — `RTOS` 브랜치
 
-```text
-comento/
-├── RTOS_DTC_Comento/
-│   ├── Core/
-│   │   ├── Inc/
-│   │   │   ├── PMIC.h
-│   │   │   ├── EEPROM.h
-│   │   │   ├── DTC.h
-│   │   │   ├── OBD2UDS.h
-│   │   │   └── TestCase.h
-│   │   └── Src/
-│   │       ├── main.c           # 주변장치 초기화 및 실행 흐름
-│   │       ├── PMIC.c           # PMIC I2C 제어 / Fault 읽기
-│   │       ├── EEPROM.c         # SPI EEPROM 읽기 / 쓰기
-│   │       ├── DTC.c            # Fault → DTC 변환
-│   │       ├── OBD2UDS.c        # CAN 진단 요청 및 응답
-│   │       └── TestCase.c       # White / Black Box 테스트 코드
-│   └── RTOS_DTC_Comento.ioc     # STM32CubeMX 설정
-├── Sample_Code/                # 제공 예제 코드
-└── *.pdf                       # 데이터시트 및 참고 문서
-```
+| 태스크 | 설정 주기 | 주요 역할 |
+| --- | --- | --- |
+| `StartTask_1ms` (`Task_1ms`) | 1ms | PMIC Fault 읽기, DTC 처리, CAN 진단 요청 처리 |
+| `StartTask_5ms` (`Task_5ms`) | 5ms | ADC로 전압 기준 조건 확인, DTC 상태에 따른 UART 메시지 출력 |
 
-`RTOS` 브랜치에는 FreeRTOS 관련 파일이 포함되며, `bts7008` 브랜치에는 `BTS7008.c` / `BTS7008.h`가 추가됩니다.
+- `vTaskDelayUntil()` 기반 주기 실행 및 `CommMutex`를 이용한 공유 처리 구간 보호
+- I2C/SPI DMA 완료 시 콜백에서 세마포어를 반환하고 태스크에서 대기
+- CAN 수신 콜백이 플래그를 설정하고 태스크가 진단 요청을 처리하도록 ISR과 업무 로직 분리
+- `Task_5ms`의 ADC 판정은 기준값 초과 시 `PG_volt`를 세트하는 로직입니다. **ADC 저전압·과전압을 직접 DTC로 생성하는 기능은 이 브랜치의 해당 태스크에 없습니다.**
+
+> 1ms/5ms는 코드에 **설정한 목표 주기**입니다. 실제 WCET, 지터, 마감시간 충족을 측정하여 검증한 수치는 제공되지 않았습니다.
+
+### 5. BTS7008-2EPA 추가 실습 — `bts7008` 브랜치
+
+- GPIO를 통해 Channel 0 출력, 진단 채널 선택(`DSEL`) 및 진단 활성화(`DEN`) 제어
+- ADC 측정값을 진단 신호 전압·전류로 환산해 임계값과 비교하는 `BTS7008_CheckFault()` 작성
+- 고장 감지 시 DTC를 갱신하고 EEPROM 기록 및 `BTS7008_SetOutput(0)`으로 출력 차단 시도
+- 별도 실습 브랜치로 관리되며, 전기적 조건 및 하드웨어 동작 결과는 추가 확인 필요
 
 ## 테스트 코드
 
-`TestCase.c`에 아래 4개 테스트 시나리오를 작성했습니다.
+`main` 브랜치의 `TestCase.c`에는 다음 네 가지 검증 함수가 있습니다.
 
-| 분류 | 테스트 | 확인 대상 |
+| 구분 | 함수 | 검사 대상 |
 | --- | --- | --- |
-| White Box | `WB_TC01_FaultBitDecode` | PMIC Fault 레지스터 비트 해석 |
-| White Box | `WB_TC02_FaultToDTC` | Fault 정보의 DTC 변환 |
-| Black Box | `BB_TC01_ReadDtcResponse` | UDS ReadDTC 응답 데이터 |
-| Black Box | `BB_TC02_UnsupportedSubFunction` | 미지원 Sub-function에 대한 부정 응답 |
+| White Box | `WB_TC01_FaultBitDecode()` | 가상 PMIC 레지스터 값의 비트 필드 해석 |
+| White Box | `WB_TC02_FaultToDTC()` | Fault 값에서 DTC 코드·상태로의 변환 |
+| Black Box | `BB_TC01_ReadDtcResponse()` | `0x19/0x02` 요청에 대한 8바이트 응답 버퍼 |
+| Black Box | `BB_TC02_UnsupportedSubFunction()` | 미지원 Sub-function의 `0x7F 0x19 0x12` 응답 |
 
-현재 저장소에는 테스트 코드가 포함되어 있으나, **모든 테스트 통과 및 실제 하드웨어 검증을 입증하는 결과는 포함되어 있지 않습니다.**
+`Core/Inc/TestCase.h`의 `TEST_CASE`를 `1`로 변경하면 `TestCase_RunAll()`을 실행하고 UART에 `PASS`/`FAIL`을 출력하도록 작성했습니다. 기본값은 **`0`(테스트 비활성화)** 입니다. 테스트 함수가 소스에 포함된 것과 실제 환경에서 모든 항목이 통과한 것은 구분해야 합니다.
 
-## 빌드 방법
+## 브랜치 안내
 
-1. 저장소를 복제합니다.
+| 브랜치 | 주요 차이 |
+| --- | --- |
+| [`main`](https://github.com/qwerasdfuiop/comento/tree/main) | Super Loop, PMIC / EEPROM / DTC / CAN 진단 및 테스트 코드 |
+| [`RTOS`](https://github.com/qwerasdfuiop/comento/tree/RTOS) | FreeRTOS 1ms·5ms 태스크, Mutex, DMA 완료 Semaphore |
+| [`bts7008`](https://github.com/qwerasdfuiop/comento/tree/bts7008) | RTOS 버전을 바탕으로 BTS7008 출력·진단 코드 실습 |
 
-   ```bash
-   git clone https://github.com/qwerasdfuiop/comento.git
-   cd comento
-   ```
+README가 위치하는 기본 브랜치는 `main`입니다. RTOS 기능은 `main`의 실행 코드가 아니라 별도 브랜치에서 확인할 수 있습니다.
 
-2. 살펴볼 구현에 맞는 브랜치로 전환합니다.
+## 주요 코드 위치
 
-   ```bash
-   git switch RTOS
-   # 또는 git switch bts7008
-   ```
+```text
+RTOS_DTC_Comento/
+├── Core/
+│   ├── Inc/
+│   │   ├── PMIC.h, EEPROM.h, DTC.h
+│   │   ├── OBD2UDS.h, TestCase.h
+│   │   └── ...
+│   └── Src/
+│       ├── main.c          # 초기화, Super Loop 또는 RTOS 태스크 (브랜치별 상이)
+│       ├── PMIC.c          # I2C PMIC 설정 / Fault·전원 상태 읽기
+│       ├── EEPROM.c        # SPI EEPROM 읽기·쓰기
+│       ├── DTC.c           # Fault → DTC 상태 변환
+│       ├── OBD2UDS.c       # CAN 진단 요청·응답
+│       └── TestCase.c      # White / Black Box 시나리오
+├── RTOS_DTC_Comento.ioc
+└── ...
+```
 
-3. **STM32CubeIDE**에서 `RTOS_DTC_Comento` 프로젝트를 가져옵니다.
-4. 필요하면 `RTOS_DTC_Comento.ioc`를 열어 MCU 주변장치 및 핀 설정을 확인합니다.
-5. 프로젝트를 빌드합니다. 실제 보드에서 실행하려면 해당 하드웨어 연결과 주변장치 구성을 별도로 확인해야 합니다.
+`RTOS` 브랜치는 RTOS 관련 코드가, `bts7008` 브랜치는 `BTS7008.c/.h`가 추가됩니다. 저장소에는 제공 예제인 `Sample_Code/`와 참고 데이터시트도 있습니다.
 
-## 향후 개선 과제
+## 빌드 및 코드 확인
 
-- DMA/HAL 오류 및 타임아웃 처리 보강
-- EEPROM 쓰기 완료 상태 확인과 데이터 무결성 관리
-- FreeRTOS 태스크 실행 시간 및 주기 충족 여부 측정
-- UDS 응답 형식과 ISO-TP 처리 확장
-- 테스트 코드 정비 및 실제 하드웨어 기반 검증 결과 추가
-- BTS7008 진단 로직의 경계 조건·전기적 연결·ADC 값 검증
+```bash
+git clone https://github.com/qwerasdfuiop/comento.git
+cd comento
 
-## 참고
+# FreeRTOS 구현을 볼 경우
+git switch RTOS
 
-- STM32F413 Reference Manual (RM0430) / Datasheet
-- MP5475, 25LC256, TJA1051, BTS7008-2EPA Datasheet
-- ISO 14229-1: UDS (Unified Diagnostic Services)
+# BTS7008 실습을 볼 경우
+git switch bts7008
+```
 
-**출처 및 사용 범위:** 본 저장소는 코멘토 직무부트캠프 제공 예제 코드를 기반으로 진행한 학습 프로젝트입니다. 제조사 라이브러리·데이터시트·표준 문서 등 제3자 자료에는 각 권리자의 라이선스와 배포 조건이 적용됩니다.
+STM32CubeIDE에서 `RTOS_DTC_Comento`를 **Existing Projects into Workspace**로 가져와 프로젝트를 빌드합니다. MCU 설정은 `RTOS_DTC_Comento.ioc`에서 확인할 수 있습니다. 주변 IC, 전원, CAN 버스 및 디버깅 환경이 구성되지 않은 상태에서는 빌드와 실제 동작 검증이 동일하지 않습니다.
+
+## 남은 검증 및 개선 사항
+
+- **DMA 오류·타임아웃:** `main`의 플래그 폴링에는 HAL 호출 실패 시 무기한 대기 가능성이 있어 반환값 및 복구 로직 보강 필요
+- **EEPROM 쓰기 완료:** 25LC256의 내부 쓰기 사이클을 고려한 WIP 상태 확인, 페이지 경계 및 데이터 무결성 검증 필요
+- **CAN 수신 큐:** 단일 전역 버퍼/플래그 방식은 연속 프레임 수신 시 덮어쓰기 가능성이 있어 큐 도입 검토
+- **UDS 규격 완성도:** DLC·요청 형식 검증, NRC, 여러 DTC 응답, ISO-TP 도입 필요
+- **RTOS 정량 계측:** 태스크 실행 시간, 블로킹 시간, 주기·지터 및 데드라인 확인 필요
+- **하드웨어 검증:** PMIC Fault 주입, EEPROM 전원 재인가, CAN 진단 프레임, BTS7008 ADC·출력 차단에 대한 계측 로그 확보 필요
+
+## 참고 자료 및 출처
+
+- STMicroelectronics: STM32F413xG/H Datasheet, RM0430 Reference Manual
+- Monolithic Power Systems: MP5475 Datasheet
+- Microchip: 25LC256 Datasheet
+- NXP: TJA1051 Datasheet
+- Infineon: BTS7008-2EPA Datasheet
+- ISO 14229-1:2013 — Unified Diagnostic Services
+
+이 저장소는 코멘토 교육 제공 코드를 기반으로 확장한 **개인 학습 프로젝트**입니다. 제조사 코드·데이터시트 및 표준 문서에는 해당 저작권자와 라이선스의 배포 조건이 적용됩니다.
