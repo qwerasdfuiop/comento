@@ -132,7 +132,8 @@ void Process_CAN_Response(CANData_t data) {
 	bb_tx_data[i] = TxData[i];
 	}
 	bb_tx_seen = 1;
-#endif
+#else
 	// CAN 송신
   	HAL_CAN_AddTxMessage(&hcan1, &TxHeader, TxData, &TxMailbox);
+#endif
 }

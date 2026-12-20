@@ -173,6 +173,8 @@ int main(void)
   HAL_CAN_Start(&hcan1);
   HAL_CAN_ActivateNotification(&hcan1, CAN_IT_RX_FIFO0_MSG_PENDING);
 
+  Check_Power_On();
+
 #if TEST_CASE
   TestCase_RunAll();
 #endif
@@ -707,6 +709,9 @@ void StartTask_5ms(void *argument)
 		  if (adc_val > PMIC_CH1_ADC_LOW) {
 			  PG_volt = 1;
 		  }
+		  else{
+			PG_volt = 0;
+		  }
 	  }
 	  // ADC 중지
 	  HAL_ADC_Stop(&hadc1);
@@ -738,7 +743,7 @@ void StartTask_5ms(void *argument)
 void StartTask_1ms(void *argument)
 {
   /* USER CODE BEGIN StartTask_1ms */
-	TickType_t xLastWakeTime = xTaskGetTickCount();
+  TickType_t xLastWakeTime = xTaskGetTickCount();
   //전원이 꺼지기 전 EEPROM에 저장된 DTC 정보 읽기
   EEPROM_ReadDTC();
   //PMIC의 VREF 값 설정
